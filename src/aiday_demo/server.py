@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .config import settings
+from .access import BrowserAccess
 from .task_manager import (
     S_EXPIRED,
     S_FAILED,
@@ -42,23 +43,30 @@ STATIC_DIR = PROJECT_ROOT / "app" / "static"
 ALLOWED_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 
 app = FastAPI(title="Lumina · Dreamina Seedance 2.5")
+access = BrowserAccess()
 
 
 # ---- optional cloud access password -----------------------------------------
 @app.middleware("http")
 async def access_gate(request: Request, call_next):
-    pwd = settings.ACCESS_PASSWORD.strip()
-    if pwd:
-        # Allow the auth endpoints & static assets to load; gate everything else.
-        path = request.url.path
-        open_paths = ("/api/auth", "/health")
-        if not (path in open_paths):
-            token = request.cookies.get("access_token") or request.headers.get("x-access-token")
-            if token != pwd:
-                if path.startswith("/api/"):
-                    return JSONResponse({"detail": "unauthorized"}, status_code=401)
-                # else fall through to serve the page; frontend prompts for password
-    return await call_next(request)
+    origin = f"{request.url.scheme}://{request.url.netloc}"
+    if not access.allowed_origin(request.headers.get("origin"), origin):
+        return JSONResponse({"detail": "forbidden origin"}, status_code=403)
+    token = request.cookies.get(access.cookie_name)
+    owner = access.owner(token)
+    issued = None
+    if not owner and not token and not access.password:
+        issued = access.issue()
+        owner = access.owner(issued)
+    request.state.owner = owner
+    if request.url.path.startswith("/api/") and request.url.path not in ("/api/auth", "/api/config") and not owner:
+        return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    response = await call_next(request)
+    if issued:
+        access.set_cookie(response, issued, request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/health")
@@ -67,35 +75,36 @@ def health() -> dict:
 
 
 @app.get("/api/config")
-def api_config() -> dict:
-    return {"require_password": bool(settings.ACCESS_PASSWORD.strip())}
+def api_config(request: Request) -> dict:
+    return {"require_password": bool(access.password), "authenticated": bool(request.state.owner)}
 
 
 @app.post("/api/auth")
-def api_auth(password: str = Form(...)) -> JSONResponse:
-    pwd = settings.ACCESS_PASSWORD.strip()
-    if not pwd or password == pwd:
+def api_auth(request: Request, password: str = Form(...)) -> JSONResponse:
+    if access.authenticate(password):
         resp = JSONResponse({"ok": True})
-        resp.set_cookie("access_token", pwd, httponly=True, samesite="lax")
+        access.set_cookie(resp, access.issue(), request)
         return resp
     raise HTTPException(status_code=401, detail="wrong password")
 
 
 @app.post("/api/task")
-def create_task() -> dict:
-    state = task_manager.create()
+def create_task(request: Request) -> dict:
+    state = task_manager.create(request.state.owner)
     return {"task_id": state["task_id"], "status": state["status"]}
 
 
 @app.post("/api/task/{task_id}/generate")
 async def generate(
     task_id: str,
+    request: Request,
     gender: str = Form(...),
     ratio: str = Form(DEFAULT_RATIO),
     duration: int = Form(DEFAULT_DURATION),
     resolution: str = Form(DEFAULT_RESOLUTION),
     image: UploadFile = File(...),
 ) -> dict:
+    owned_task(task_id, request)
     if gender not in VALID_GENDERS:
         raise HTTPException(status_code=400, detail="gender must be male or female")
     ext = os.path.splitext(image.filename or "")[1].lower()
@@ -123,11 +132,27 @@ async def generate(
     return {"task_id": task_id, "status": state["status"]}
 
 
-@app.get("/api/task/{task_id}")
-def get_task(task_id: str) -> dict:
+def owned_task(task_id: str, request: Request) -> dict:
     state = task_manager.load(task_id)
-    if state is None:
+    if state is None or not state.get("owner") or state["owner"] != request.state.owner:
         raise HTTPException(status_code=404, detail="task not found")
+    return state
+
+
+@app.get("/api/task/{task_id}/media")
+def task_media(task_id: str, request: Request):
+    from fastapi.responses import RedirectResponse
+    from .tos_store import tos_store
+    state = owned_task(task_id, request)
+    if state.get("status") != S_SUCCEEDED or not state.get("video_key"):
+        raise HTTPException(404, "media not found")
+    return RedirectResponse(tos_store.signed_url(state["video_key"], expires=120),
+        headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/api/task/{task_id}")
+def get_task(task_id: str, request: Request) -> dict:
+    state = owned_task(task_id, request)
     # Self-heal: if the task stalled because its owning instance was recycled,
     # any polling instance transparently resumes it (lease-guarded).
     task_manager.maybe_resume(state)
@@ -138,7 +163,7 @@ def get_task(task_id: str) -> dict:
         "duration": state.get("duration"),
         "resolution": state.get("resolution"),
         "gender": state.get("gender"),
-        "video_url": state.get("video_url"),
+        "video_url": f"/api/task/{task_id}/media" if state.get("video_key") else None,
         "attempts": state.get("attempts"),
         "error": state.get("error"),
         "created_at": state.get("created_at"),

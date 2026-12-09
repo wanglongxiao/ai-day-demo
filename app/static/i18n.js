@@ -13,7 +13,8 @@ window.I18N = {
     gender_female: "Female",
     generate_btn: "Generate Video",
     submitted_notice:
-      "Your video is being generated. Due to high demand, please wait. Save the QR code first — you can scan it in about 20 minutes to download the video. The file will remain in the cloud for only 24 hours.",
+      "Your video is being generated. Save this task link and open it in the same browser. Cross-device sharing is unavailable. The file remains in the cloud for 24 hours.",
+    task_unavailable: "Task unavailable. Use the browser session that created it.",
     task_generating: "Your video is still being generated..",
     task_succeeded:
       "Your ‘BytePlus AIDay @ Hong Kong 2026’ video is ready. Please download it below.",
@@ -41,7 +42,8 @@ window.I18N = {
     gender_female: "女性",
     generate_btn: "生成影片",
     submitted_notice:
-      "影片生成中！因體驗人數較多，敬請稍候。請先儲存 QR Code，預計 20 分鐘之後可掃描 QR Code 下載影片，檔案於雲端僅保留 24 小時。",
+      "影片生成中，請儲存任務連結並使用建立任務的瀏覽器開啟。跨裝置分享暫不可用，檔案於雲端保留 24 小時。",
+    task_unavailable: "任務不可存取，請使用建立任務的瀏覽器登入。",
     task_generating: "您的影片仍在生成中..",
     task_succeeded: "您的『BytePlus AIDay @ Hong Kong 2026』影片已經生成完畢，請下載。",
     task_expired: "您的影片超過了 24 小時，已經被清理..",

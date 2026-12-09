@@ -10,7 +10,7 @@
 ## 功能
 
 - **视频 Agent 流程**：后台执行，任务状态持久化到 TOS。
-  1. 将人像上传到 TOS，并对媒体对象设置 `public-read`。
+  1. 将人像上传到 TOS，并对媒体对象设置 `private`。
   2. 为每个项目创建独立的素材资产组，维护项目与资产组的一一对应关系。
   3. 登记人像素材，持久化 `asset-id`，并等待素材状态变为 `Active`。
   4. 使用 `dreamina-seedance-2-5-260628` 生成视频。上传人像作为图片 1，
@@ -65,7 +65,7 @@ docs/                 # API 参考与本地素材，不提交到 GitHub
 | 服务 | 开通或配置内容 | 用途与配置 |
 | --- | --- | --- |
 | **IAM** | 创建 IAM 用户和 Access Key，授予 TOS 与 ModelArk 权限。 | `BYTEPLUS_AK` / `BYTEPLUS_SK`，用于 TOS 和素材库 OpenAPI 签名。 |
-| **TOS 对象存储** | 在 `ap-southeast-1` 创建私有桶，允许对象级 `public-read` ACL。 | 保存人像、`tasks/<task_id>/` 下的任务状态和视频；配置 `TOS_BUCKET` / `TOS_REGION` / `TOS_ENDPOINT`。 |
+| **TOS 对象存储** | 在 `ap-southeast-1` 创建私有桶，允许对象级 `private` ACL。 | 保存人像、`tasks/<task_id>/` 下的任务状态和视频；配置 `TOS_BUCKET` / `TOS_REGION` / `TOS_ENDPOINT`。 |
 | **ModelArk** | 开通平台，为对话、图片及 Dreamina Seedance 2.5 视频模型配置推理接入，创建 API Key。 | 配置 `ARK_API_KEY`、`CHAT_MODEL` / `IMAGE_MODEL` / `VIDEO_MODEL` 及 `LLM_BASE_URL`。 |
 | **私有虚拟人像素材库** | 通过 ModelArk / OpenAPI 使用，IAM 身份需有 `CreateAssetGroup` / `CreateAsset` / `GetAsset` 权限。 | 登记 `asset://` 素材；配置 `ARK_OPENAPI_HOST` / `ARK_OPENAPI_REGION` / `ARK_ASSET_PROJECT`。 |
 | **veFaaS 与 API Gateway** | 自行部署到云端时按需开通。 | 弹性函数运行及 HTTPS 网关接入。 |
@@ -73,7 +73,7 @@ docs/                 # API 参考与本地素材，不提交到 GitHub
 固定参考图仅需登记一次：通过素材库接口或控制台上传图片，
 将返回的 `asset-id` 填入 `REFERENCE_IMAGE_ASSET_2`。
 
-将页面预览图片上传到桶的 `assets/demo.jpg`，对该对象设置 `public-read`；
+将页面预览图片上传到桶的 `assets/demo.jpg`，对该对象设置 `private`；
 也可以将 `DEMO_IMAGE_URL` 指向同区域的其他公开图片。桶本身保持私有。
 
 ## 配置
@@ -91,7 +91,7 @@ cp .env.example .env
 | --- | --- |
 | `BYTEPLUS_AK` / `BYTEPLUS_SK` / `BYTEPLUS_STS_TOKEN` | TOS 和素材库凭证；本地可留空，使用下述 STS 配置。 |
 | `TOS_REGION` / `TOS_BUCKET` / `TOS_ENDPOINT` | 私有桶与区域端点。 |
-| `DEMO_IMAGE_URL` | 页面预览图片地址，通常为 `<TOS public base>/assets/demo.jpg`。 |
+| `DEMO_IMAGE_URL` | 页面预览图片地址，通常为 `<authorized preview URL>/assets/demo.jpg`。 |
 | `LLM_BASE_URL` / `ARK_API_KEY` | ModelArk 端点与 API Key。 |
 | `CHAT_MODEL` / `IMAGE_MODEL` / `VIDEO_MODEL` | 模型推理接入点，视频模型为 Dreamina Seedance 2.5。 |
 | `ARK_OPENAPI_HOST` / `ARK_OPENAPI_REGION` / `ARK_ASSET_PROJECT` | 素材库 OpenAPI 配置。 |
@@ -143,3 +143,14 @@ uv sync
 | `GET` | `/api/task/{id}` | 查询任务状态及视频地址。 |
 | `GET` | `/api/qrcode?url=…` | 返回 PNG 二维码 data URI。 |
 | `GET` | `/health` | 健康检查。 |
+
+
+### Security update
+
+Read [SECURITY-STARTUP.md](SECURITY-STARTUP.md) before deployment.
+New tasks are tied to signed browser owners. Task state and generated media are
+private. The browser obtains only an owner-checked media route; model inputs use
+short-lived signed URLs. Production requires ACCESS_PASSWORD and SESSION_SECRET.
+Old ownerless tasks and existing public objects are not migrated by this change.
+Use a separately permitted preview image for the public landing page.
+Cross-device QR sharing requires an explicit sharing feature and is currently unavailable.

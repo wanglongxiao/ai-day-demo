@@ -11,7 +11,7 @@ page later and download the finished video.
 ## Features
 
 - **Video agent pipeline** (background, state persisted to TOS):
-  1. Upload the portrait to TOS (public-read).
+  1. Upload the portrait to TOS (private).
   2. Create a per-project **asset group** (project ↔ asset-group one-to-one).
   3. Register the portrait as an asset, persist its asset-id, and poll until
      `Active`.
@@ -22,8 +22,8 @@ page later and download the finished video.
      `人物性别是 - 男性。` or `人物性别是 - 女性。`. Auto-retry (backoff 5/20/45/60s)
      up to **4** attempts — newly registered assets need a few seconds before the
      inference API can resolve `asset://`, and the retry absorbs that.
-  5. Re-host the signed video as a public-read object in the private bucket and
-     verify readability.
+  5. Re-host the signed video as a private object in the private bucket and
+     verify with the authenticated storage SDK.
 - **Video settings (fixed / selectable):**
   - Audio effects/dialogue **on**, prompt explicitly requires **no BGM**;
     watermark **off**.
@@ -32,7 +32,7 @@ page later and download the finished video.
   - Resolution: `720p` / `480p` — **default `480p`**.
   - Fixed reference image asset (configurable via `.env`):
     - Image 2 → `REFERENCE_IMAGE_ASSET_2`
-  - The finished video is re-hosted as a public-read TOS object with
+  - The finished video is re-hosted as a private TOS object with
     `Content-Disposition: attachment`, so it downloads directly in mobile
     browsers (iOS Safari/Chrome, Android) instead of opening an inline player.
 - **Web UI:**
@@ -54,7 +54,7 @@ page later and download the finished video.
 ```
 src/aiday_demo/
   config.py         # .env loader + settings
-  tos_store.py      # TOS upload/read, public-read, content-type normalization
+  tos_store.py      # TOS upload/read, private, content-type normalization
   asset_library.py  # signed AK/SK OpenAPI (CreateAssetGroup/CreateAsset/GetAsset)
   prompt_cantonese.txt # Seedance video prompt (single source of truth)
   video_client.py   # SeeDance-2.5 generation (asset:// reference)
@@ -72,7 +72,7 @@ one account, then create one IAM user whose AK/SK are used for everything below:
 | Service | What to enable / create | Used for |
 | --- | --- | --- |
 | **IAM** | An IAM user + Access Key (AK/SK). Grant it TOS and ModelArk permissions. | `BYTEPLUS_AK` / `BYTEPLUS_SK` — authenticates TOS and the signed asset-library OpenAPI |
-| **TOS** (Object Storage) | A private bucket in `ap-southeast-1` that permits object-level **public-read** ACLs. | Stores uploaded portraits, task state (`tasks/<task_id>/`), and the final public video. Each task uses a unique prefix and uploaded media is verified as publicly readable. → `TOS_BUCKET` / `TOS_REGION` / `TOS_ENDPOINT` |
+| **TOS** (Object Storage) | A private bucket in `ap-southeast-1` that permits object-level **private** ACLs. | Stores uploaded portraits, task state (`tasks/<task_id>/`), and the final private video. Each task uses a unique prefix and uploaded media is verified as readable through the authenticated SDK. → `TOS_BUCKET` / `TOS_REGION` / `TOS_ENDPOINT` |
 | **ModelArk** | Activate the platform and create **endpoints/inference access** for a chat model, an image model, and the **Dreamina Seedance 2.5** video model. Create an **API key**. | `ARK_API_KEY` + `CHAT_MODEL` / `IMAGE_MODEL` / `VIDEO_MODEL` endpoint ids, called at `LLM_BASE_URL` |
 | **Private Virtual Portrait Library** (Asset OpenAPI) | Available through the ModelArk / OpenAPI gateway (`open.byteplusapi.com`); no separate signup, but the IAM AK/SK must be allowed to call `CreateAssetGroup` / `CreateAsset` / `GetAsset`. | Registers portraits as `asset://` references. → `ARK_OPENAPI_HOST` / `ARK_OPENAPI_REGION` / `ARK_ASSET_PROJECT` |
 | **veFaaS** + **API Gateway** | Only needed for cloud deployment (see below). | Hosts the app as an elastic multi-instance function behind an HTTPS gateway |
@@ -82,7 +82,7 @@ one account, then create one IAM user whose AK/SK are used for everything below:
 returned asset-id into `REFERENCE_IMAGE_ASSET_2`.
 
 Upload the Web UI preview image to `assets/demo.jpg` with object-level
-`public-read`, or set `DEMO_IMAGE_URL` to another public image in the same
+`private`, or set `DEMO_IMAGE_URL` to another public image in the same
 region. Keep the bucket ACL itself private.
 
 ## Configuration
@@ -102,7 +102,7 @@ and never hardcodes a real credential. Keys:
 | --- | --- |
 | `BYTEPLUS_AK` / `BYTEPLUS_SK` / `BYTEPLUS_STS_TOKEN` | TOS + asset-library credentials. **Leave blank locally** — see below |
 | `TOS_REGION` / `TOS_BUCKET` / `TOS_ENDPOINT` | Private TOS bucket and regional endpoint |
-| `DEMO_IMAGE_URL` | Public demo image URL, normally `<TOS public base>/assets/demo.jpg` |
+| `DEMO_IMAGE_URL` | Public demo image URL, normally `<authorized preview URL>/assets/demo.jpg` |
 | `LLM_BASE_URL` / `ARK_API_KEY` | ModelArk endpoint + API key |
 | `CHAT_MODEL` / `IMAGE_MODEL` / `VIDEO_MODEL` | ModelArk endpoint ids (video = Dreamina Seedance 2.5) |
 | `ARK_OPENAPI_HOST` / `ARK_OPENAPI_REGION` / `ARK_ASSET_PROJECT` | Asset library OpenAPI |
@@ -160,3 +160,14 @@ Or run it in the foreground directly:
 | `GET` | `/api/task/{id}` | Poll task status / video URL |
 | `GET` | `/api/qrcode?url=…` | PNG data-URI QR code |
 | `GET` | `/health` | Health check |
+
+
+### Security update
+
+Read [SECURITY-STARTUP.md](SECURITY-STARTUP.md) before deployment.
+New tasks are tied to signed browser owners. Task state and generated media are
+private. The browser obtains only an owner-checked media route; model inputs use
+short-lived signed URLs. Production requires ACCESS_PASSWORD and SESSION_SECRET.
+Old ownerless tasks and existing public objects are not migrated by this change.
+Use a separately permitted preview image for the public landing page.
+Cross-device QR sharing requires an explicit sharing feature and is currently unavailable.

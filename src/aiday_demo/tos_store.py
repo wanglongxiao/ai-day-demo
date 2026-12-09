@@ -1,6 +1,6 @@
 """TOS object storage helper.
 
-- Uploads objects as public-read.
+- Uploads objects as private; signed URLs are issued only on demand.
 - Normalizes Content-Type (esp. video/mp4) for Web playback.
 - Stores/reads per-task JSON state under tasks/<task_id>/.
 """
@@ -68,9 +68,9 @@ class TOSStore:
             content_length=len(data),
             content_type=ct,
             content_disposition=content_disposition,
-            acl=ACLType.ACL_Public_Read,
+            acl=ACLType.ACL_Private,
         )
-        return self.public_url(key)
+        return key
 
     def put_json(self, key: str, obj: dict, if_match: str | None = None) -> str:
         data = json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
@@ -80,10 +80,14 @@ class TOSStore:
             content=io.BytesIO(data),
             content_length=len(data),
             content_type="application/json; charset=utf-8",
-            acl=ACLType.ACL_Public_Read,
+            acl=ACLType.ACL_Private,
             if_match=if_match,
         )
-        return self.public_url(key)
+        return key
+
+    def signed_url(self, key: str, expires: int = 900) -> str:
+        return self._client.pre_signed_url(tos.HttpMethodType.Http_Method_Get,
+            self._bucket, key, expires=min(max(expires, 1), 3600)).signed_url
 
     def get_json(self, key: str) -> Optional[dict]:
         result = self.get_json_with_etag(key)
@@ -124,22 +128,18 @@ class TOSStore:
         content_type: Optional[str] = None,
         content_disposition: Optional[str] = None,
     ) -> str:
-        """Download a (signed) remote URL and re-upload to our public bucket."""
+        """Download a provider URL and re-upload as a private object."""
         r = requests.get(url, timeout=120)
         r.raise_for_status()
         ct = content_type or _guess_content_type(key, r.headers.get("Content-Type", "application/octet-stream"))
         return self.put_bytes(key, r.content, content_type=ct, content_disposition=content_disposition)
 
-    def verify_readable(self, url: str) -> bool:
-        """Confirm an uploaded object is publicly readable."""
+    def verify_readable(self, key: str) -> bool:
+        """Check private object metadata through the authenticated SDK."""
         try:
-            r = requests.head(url, timeout=30)
-            if r.status_code == 200:
-                return True
-            # some endpoints reject HEAD; fall back to a ranged GET
-            r = requests.get(url, headers={"Range": "bytes=0-0"}, timeout=30)
-            return r.status_code in (200, 206)
-        except requests.RequestException:
+            self._client.head_object(self._bucket, key)
+            return True
+        except tos.exceptions.TosError:
             return False
 
 

@@ -77,7 +77,7 @@
     try {
       var cfg = await api("/api/config");
       if (cfg.require_password) {
-        var authed = sessionStorage.getItem("authed") === "1";
+        var authed = cfg.authenticated;
         if (!authed) show($("gate"));
       }
     } catch (e) { /* ignore */ }
@@ -189,11 +189,6 @@
     link.href = url;
     link.textContent = url;
 
-    try {
-      var qr = await api("/api/qrcode?url=" + encodeURIComponent(url));
-      $("qr-img").src = qr.data_uri;
-    } catch (e) { /* ignore */ }
-
     // Hide the form card (first .card in create-view), reveal the QR panel.
     var cards = document.querySelectorAll("#create-view > .card");
     if (cards[0]) hide(cards[0]);
@@ -220,7 +215,9 @@
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       }
     } catch (e) {
-      // task not found -> show generating-ish message
+      hide($("task-spinner"));
+      show($("task-message"));
+      $("task-message").textContent = t("task_unavailable");
     }
   }
 

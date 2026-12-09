@@ -110,41 +110,20 @@ class VideoClient:
             "resolution": resolution,
             "watermark": False,
         }
-        endpoint = f"{settings.LLM_BASE_URL.rstrip('/')}/contents/generations/tasks"
-        # Full HTTP request (Authorization redacted).
-        logger.info(
-            "VIDEO MODEL HTTP REQUEST\n"
-            "POST %s\n"
-            "Headers: %s\n"
-            "Body: %s",
-            endpoint,
-            _dump(
-                {
-                    "Content-Type": "application/json",
-                    "Authorization": "Bearer ***REDACTED***",
-                }
-            ),
-            _dump(payload),
-        )
+        logger.info("Video submission duration=%s resolution=%s", duration, resolution)
         try:
             result = self._client.content_generation.tasks.create(**payload)
         except Exception as exc:  # noqa: BLE001 - log then re-raise
-            logger.error("VIDEO MODEL HTTP RESPONSE (error): %s", repr(exc))
+            logger.error("Video submission failed")
             raise
-        logger.info("VIDEO MODEL HTTP RESPONSE\n%s", _dump(result))
+        logger.info("Video submission accepted")
         return result.id
 
     def get_task(self, ark_task_id: str):
         result = self._client.content_generation.tasks.get(task_id=ark_task_id)
-        endpoint = (
-            f"{settings.LLM_BASE_URL.rstrip('/')}"
-            f"/contents/generations/tasks/{ark_task_id}"
-        )
-        logger.info(
-            "VIDEO MODEL HTTP REQUEST\nGET %s\nVIDEO MODEL HTTP RESPONSE\n%s",
-            endpoint,
-            _dump(result),
-        )
+        status = getattr(result, "status", None)
+        logger.info("Video poll status=%s", status if status in
+            {"queued", "running", "succeeded", "failed", "cancelled"} else "unknown")
         return result
 
     @staticmethod

@@ -17,11 +17,11 @@ Design goals for elastic multi-instance + idle-recycle (veFaaS):
     path collisions between windows.
 
 Pipeline steps (each idempotent, persisted):
-  1. upload (normalized) portrait to TOS (public read)
+  1. upload normalized portrait to private TOS
   2. create per-project asset group (project <-> group one-to-one)
   3. register portrait as an asset, poll until Active
   4. submit seedance-2.5 generation (asset://), retry up to 3 times
-  5. poll until succeeded, re-host video into our public bucket, verify readable
+  5. poll until succeeded, re-host video privately, verify through authenticated SDK
 """
 from __future__ import annotations
 
@@ -125,9 +125,10 @@ class TaskManager:
                     keep={_state_key(task_id)},
                 )
             except Exception:  # noqa: BLE001 - expiry must remain observable
-                logger.exception("Failed to clean expired TOS task %s", task_id)
+                logger.warning("Expired task cleanup failed")
             state = {
                 "task_id": task_id,
+                "owner": state.get("owner"),
                 "status": S_EXPIRED,
                 "created_at": state["created_at"],
                 "expired_at": _now_iso(),
@@ -186,10 +187,11 @@ class TaskManager:
             self._save(state)
 
     # ---- creation ----------------------------------------------------------
-    def create(self) -> dict:
+    def create(self, owner: str) -> dict:
         task_id = new_task_id()
         state = {
             "task_id": task_id,
+            "owner": owner,
             "status": S_CREATED,
             "created_at": _now_iso(),
             "ratio": DEFAULT_RATIO,
@@ -198,7 +200,6 @@ class TaskManager:
             "gender": None,
             "prompt": None,
             "reference_image_refs": list(settings.reference_image_refs),
-            "portrait_url": None,
             "portrait_key": None,
             "group_id": None,
             "asset_id": None,
@@ -230,7 +231,7 @@ class TaskManager:
         if gender not in VALID_GENDERS:
             raise ValueError(f"unsupported gender {gender!r}")
         if state.get("status") != S_CREATED:
-            if state.get("gender") == gender and state.get("portrait_url"):
+            if state.get("gender") == gender and state.get("portrait_key"):
                 return state
             raise ValueError(f"task {task_id} was already submitted")
 
@@ -243,7 +244,7 @@ class TaskManager:
             norm_bytes = image_bytes
             ext = image_ext if image_ext.startswith(".") else f".{image_ext}"
         portrait_key = f"tasks/{task_id}/portrait{ext}"
-        portrait_url = tos_store.put_bytes(portrait_key, norm_bytes)
+        tos_store.put_bytes(portrait_key, norm_bytes)
 
         state.update(
             {
@@ -258,7 +259,6 @@ class TaskManager:
                 "gender": gender,
                 "prompt": build_video_prompt(gender),
                 "reference_image_refs": list(settings.reference_image_refs),
-                "portrait_url": portrait_url,
                 "portrait_key": portrait_key,
             }
         )
@@ -277,7 +277,7 @@ class TaskManager:
         """
         if state.get("status") in _TERMINAL or state.get("status") == S_CREATED:
             return
-        if state.get("portrait_url") is None:
+        if state.get("portrait_key") is None:
             return
         if self._lease_alive(state):
             return
@@ -304,7 +304,7 @@ class TaskManager:
         except Exception as e:  # noqa: BLE001 - persist any failure
             fresh = self.load(task_id) or {"task_id": task_id}
             fresh["status"] = S_FAILED
-            fresh["error"] = str(e)
+            fresh["error"] = "generation failed; consult server status"
             fresh["lease_owner"] = None
             fresh["lease_until"] = None
             self._save(fresh)
@@ -330,7 +330,7 @@ class TaskManager:
             self._save(state)
             state["asset_id"] = asset_library.create_asset(
                 group_id=state["group_id"],
-                image_url=state["portrait_url"],
+                image_url=tos_store.signed_url(state["portrait_key"]),
                 name=task_id,
             )
             state["portrait_asset_ref"] = f"asset://{state['asset_id']}"
@@ -381,27 +381,28 @@ class TaskManager:
 
                 signed_url = self._poll_video(state)
 
-                # Re-host into our public bucket. Content-Disposition:attachment
+                # Re-host into our private bucket. Content-Disposition:attachment
                 # forces a download on mobile browsers (iOS Safari/Chrome,
                 # Android) instead of opening an inline player.
                 video_key = f"tasks/{task_id}/video.mp4"
-                public_url = tos_store.upload_from_url(
+                stored_key = tos_store.upload_from_url(
                     video_key,
                     signed_url,
                     content_type="video/mp4",
                     content_disposition=f'attachment; filename="ai-video-{task_id}.mp4"',
                 )
-                if not tos_store.verify_readable(public_url):
-                    raise VideoGenError("uploaded video not publicly readable")
+                if not tos_store.verify_readable(stored_key):
+                    raise VideoGenError("uploaded video unavailable")
 
                 state["status"] = S_SUCCEEDED
-                state["video_url"] = public_url
-                state["source_video_url"] = signed_url
+                state["video_key"] = stored_key
+                state.pop("source_video_url", None)
+                state.pop("video_url", None)
                 state["error"] = None
                 self._save(state)
                 return
             except Exception as e:  # noqa: BLE001
-                last_err = f"attempt {state.get('attempts')}/{MAX_GEN_RETRIES}: {e}"
+                last_err = f"attempt {state.get('attempts')}/{MAX_GEN_RETRIES}: generation unavailable"
                 # Drop the failed ark task so the next attempt submits a new one.
                 state["ark_task_id"] = None
                 state["error"] = last_err
